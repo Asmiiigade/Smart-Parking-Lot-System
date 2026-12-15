@@ -1,0 +1,812 @@
+{
+  "info": {
+    "_postman_id": "6f0c2a8e-3b1d-4c5e-9a7f-2d8b1e4c6a90",
+    "name": "Smart Parking Lot System",
+    "description": "REST API for the Smart Parking Lot backend: spot allocation, check-in / check-out, fee calculation and real-time availability.\n\n**Setup**\n1. Start the server: `npm start` (default `http://localhost:3000`).\n2. Import this collection and the `Smart-Parking-Lot-Local` environment, then select the environment.\n3. Run folders 1-5 in order with the Collection Runner, or send requests one by one.\n\nLicence plates are generated randomly in pre-request scripts, so the collection can be run repeatedly against the same server. Ticket IDs returned by check-in are stored in collection variables and reused by later requests.\n\nFolder 6 (live stream) keeps the connection open; send it manually and exclude it from Runner executions.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Health & Availability",
+      "item": [
+        {
+          "name": "Health check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Service is UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["health"]
+            },
+            "description": "Liveness probe."
+          },
+          "response": []
+        },
+        {
+          "name": "Get availability snapshot",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Has free / capacity per size', () => {",
+                  "  ['SMALL', 'MEDIUM', 'LARGE'].forEach((s) => {",
+                  "    pm.expect(body.free).to.have.property(s);",
+                  "    pm.expect(body.capacity).to.have.property(s);",
+                  "  });",
+                  "});",
+                  "pm.test('Has per-floor breakdown', () => pm.expect(body.floors).to.be.an('array').that.is.not.empty);",
+                  "pm.collectionVariables.set('freeMediumBefore', body.free.MEDIUM);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/availability",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "availability"]
+            },
+            "description": "Free and total spots per spot size, for the whole lot and per floor."
+          },
+          "response": [
+            {
+              "name": "Snapshot",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/availability",
+                  "host": ["{{baseUrl}}"],
+                  "path": ["api", "v1", "availability"]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json; charset=utf-8" }],
+              "body": "{\n  \"timestamp\": \"2026-12-15T06:17:20.483Z\",\n  \"totalFree\": 155,\n  \"free\": { \"SMALL\": 40, \"MEDIUM\": 110, \"LARGE\": 5 },\n  \"capacity\": { \"SMALL\": 40, \"MEDIUM\": 110, \"LARGE\": 5 },\n  \"floors\": [\n    { \"floor\": 0, \"free\": { \"SMALL\": 10, \"MEDIUM\": 30, \"LARGE\": 5 } },\n    { \"floor\": 1, \"free\": { \"SMALL\": 10, \"MEDIUM\": 40, \"LARGE\": 0 } },\n    { \"floor\": 2, \"free\": { \"SMALL\": 20, \"MEDIUM\": 40, \"LARGE\": 0 } }\n  ]\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Check-In",
+      "item": [
+        {
+          "name": "Check-in car",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const n = Math.floor(1000 + Math.random() * 9000);",
+                  "pm.collectionVariables.set('carPlate', `MH12AB${n}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "const t = pm.response.json();",
+                  "pm.test('Ticket is ACTIVE', () => pm.expect(t.status).to.eql('ACTIVE'));",
+                  "pm.test('Car gets a MEDIUM spot (best fit)', () => pm.expect(t.spot.size).to.eql('MEDIUM'));",
+                  "pm.test('Entry time recorded', () => pm.expect(Date.parse(t.entryTime)).to.not.be.NaN);",
+                  "pm.collectionVariables.set('carTicketId', t.ticketId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"{{carPlate}}\",\n  \"vehicleType\": \"CAR\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            },
+            "description": "Allocates the nearest free spot of the best-fit size and issues a ticket.\n\n`vehicleType`: `MOTORCYCLE` | `CAR` | `BUS` (case-insensitive)."
+          },
+          "response": [
+            {
+              "name": "201 Ticket issued",
+              "originalRequest": {
+                "method": "POST",
+                "header": [{ "key": "Content-Type", "value": "application/json" }],
+                "body": { "mode": "raw", "raw": "{\n  \"licensePlate\": \"MH12AB1234\",\n  \"vehicleType\": \"CAR\"\n}" },
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/parking/check-in",
+                  "host": ["{{baseUrl}}"],
+                  "path": ["api", "v1", "parking", "check-in"]
+                }
+              },
+              "status": "Created",
+              "code": 201,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json; charset=utf-8" }],
+              "body": "{\n  \"ticketId\": \"TKT-000001\",\n  \"licensePlate\": \"MH12AB1234\",\n  \"vehicleType\": \"CAR\",\n  \"spot\": { \"id\": \"F0-M-011\", \"floor\": 0, \"number\": 11, \"size\": \"MEDIUM\" },\n  \"entryTime\": \"2026-12-15T06:17:19.891Z\",\n  \"status\": \"ACTIVE\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Check-in motorcycle",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const n = Math.floor(1000 + Math.random() * 9000);",
+                  "pm.collectionVariables.set('motorcyclePlate', `MH12MC${n}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "const t = pm.response.json();",
+                  "pm.test('Motorcycle gets a SMALL spot (best fit)', () => pm.expect(t.spot.size).to.eql('SMALL'));",
+                  "pm.collectionVariables.set('motorcycleTicketId', t.ticketId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"{{motorcyclePlate}}\",\n  \"vehicleType\": \"MOTORCYCLE\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Check-in bus",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const n = Math.floor(1000 + Math.random() * 9000);",
+                  "pm.collectionVariables.set('busPlate', `MH14BS${n}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "const t = pm.response.json();",
+                  "pm.test('Bus gets a LARGE spot', () => pm.expect(t.spot.size).to.eql('LARGE'));",
+                  "pm.collectionVariables.set('busTicketId', t.ticketId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"{{busPlate}}\",\n  \"vehicleType\": \"BUS\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Availability after check-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const before = Number(pm.collectionVariables.get('freeMediumBefore'));",
+                  "pm.test('Free MEDIUM count dropped by one (real-time update)', () => {",
+                  "  pm.expect(pm.response.json().free.MEDIUM).to.eql(before - 1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/availability",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "availability"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3. Tickets",
+      "item": [
+        {
+          "name": "Get ticket (with estimated fee)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('Ticket is ACTIVE', () => pm.expect(t.status).to.eql('ACTIVE'));",
+                  "pm.test('Estimated fee present', () => {",
+                  "  pm.expect(t.estimatedFee).to.have.property('amount');",
+                  "  pm.expect(t.estimatedFee.currency).to.eql('INR');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/tickets/{{carTicketId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "tickets", "{{carTicketId}}"]
+            },
+            "description": "Ticket details. For an active ticket the response includes `durationMinutes` and `estimatedFee` (what the vehicle would pay if it left now). For a closed ticket it returns the receipt."
+          },
+          "response": []
+        },
+        {
+          "name": "List active tickets",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Contains the car ticket', () => {",
+                  "  const ids = body.tickets.map((t) => t.ticketId);",
+                  "  pm.expect(ids).to.include(pm.collectionVariables.get('carTicketId'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/tickets",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "tickets"]
+            },
+            "description": "All vehicles currently inside the lot."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4. Check-Out",
+      "item": [
+        {
+          "name": "Check-out by ticket ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test('Ticket is CLOSED', () => pm.expect(r.status).to.eql('CLOSED'));",
+                  "pm.test('Exit time recorded', () => pm.expect(Date.parse(r.exitTime)).to.be.at.least(Date.parse(r.entryTime)));",
+                  "pm.test('Fee returned', () => pm.expect(r.fee.amount).to.match(/^\\d+\\.\\d{2}$/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketId\": \"{{carTicketId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            },
+            "description": "Records the exit time, calculates the fee and frees the spot.\n\nFee rules: 10 minutes free; every started hour charged (MOTORCYCLE 20, CAR 50, BUS 100 INR/hour); capped per 24 h (200 / 500 / 1000 INR)."
+          },
+          "response": [
+            {
+              "name": "200 Receipt",
+              "originalRequest": {
+                "method": "POST",
+                "header": [{ "key": "Content-Type", "value": "application/json" }],
+                "body": { "mode": "raw", "raw": "{\n  \"ticketId\": \"TKT-000001\"\n}" },
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/parking/check-out",
+                  "host": ["{{baseUrl}}"],
+                  "path": ["api", "v1", "parking", "check-out"]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json; charset=utf-8" }],
+              "body": "{\n  \"ticketId\": \"TKT-000001\",\n  \"licensePlate\": \"MH12AB1234\",\n  \"vehicleType\": \"CAR\",\n  \"spot\": { \"id\": \"F0-M-011\", \"floor\": 0, \"number\": 11, \"size\": \"MEDIUM\" },\n  \"entryTime\": \"2026-12-15T06:17:19.891Z\",\n  \"status\": \"CLOSED\",\n  \"exitTime\": \"2026-12-15T08:37:19.891Z\",\n  \"durationMinutes\": 140,\n  \"fee\": { \"amount\": \"150.00\", \"currency\": \"INR\" }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Check-out by licence plate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test('Correct vehicle checked out', () => pm.expect(r.licensePlate).to.eql(pm.collectionVariables.get('motorcyclePlate')));",
+                  "pm.test('Ticket is CLOSED', () => pm.expect(r.status).to.eql('CLOSED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"{{motorcyclePlate}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            },
+            "description": "Exit using the licence plate (ANPR camera or lost ticket)."
+          },
+          "response": []
+        },
+        {
+          "name": "Check-out bus",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Ticket is CLOSED', () => pm.expect(pm.response.json().status).to.eql('CLOSED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketId\": \"{{busTicketId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Availability after check-out",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const before = Number(pm.collectionVariables.get('freeMediumBefore'));",
+                  "pm.test('Free MEDIUM count restored', () => pm.expect(pm.response.json().free.MEDIUM).to.eql(before));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/availability",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "availability"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5. Error Scenarios",
+      "item": [
+        {
+          "name": "Check-in vehicle for duplicate test",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const n = Math.floor(1000 + Math.random() * 9000);",
+                  "pm.collectionVariables.set('duplicatePlate', `KA01DP${n}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('duplicateTicketId', pm.response.json().ticketId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"{{duplicatePlate}}\",\n  \"vehicleType\": \"CAR\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "409 - Vehicle already parked",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('Code VEHICLE_ALREADY_PARKED', () => pm.expect(pm.response.json().error.code).to.eql('VEHICLE_ALREADY_PARKED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"{{duplicatePlate}}\",\n  \"vehicleType\": \"CAR\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            },
+            "description": "The same plate cannot hold two active tickets."
+          },
+          "response": []
+        },
+        {
+          "name": "Check-out duplicate test vehicle",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketId\": \"{{duplicateTicketId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "409 - Ticket already checked out",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('Code TICKET_ALREADY_CLOSED', () => pm.expect(pm.response.json().error.code).to.eql('TICKET_ALREADY_CLOSED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketId\": \"{{duplicateTicketId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            },
+            "description": "A ticket can be checked out only once (no double billing)."
+          },
+          "response": []
+        },
+        {
+          "name": "400 - Invalid vehicle type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Code VALIDATION_ERROR', () => pm.expect(pm.response.json().error.code).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"licensePlate\": \"MH12TR0001\",\n  \"vehicleType\": \"TRUCK\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "400 - Missing licence plate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Code VALIDATION_ERROR', () => pm.expect(pm.response.json().error.code).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicleType\": \"CAR\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "400 - Malformed JSON",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Code INVALID_JSON', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_JSON'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"licensePlate\": \"MH12AB1234\", "
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-in",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-in"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "400 - Check-out without ticketId or plate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Code VALIDATION_ERROR', () => pm.expect(pm.response.json().error.code).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "404 - Unknown ticket",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));",
+                  "pm.test('Code TICKET_NOT_FOUND', () => pm.expect(pm.response.json().error.code).to.eql('TICKET_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketId\": \"TKT-999999\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/parking/check-out",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "parking", "check-out"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "404 - Unknown route",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));",
+                  "pm.test('Code NOT_FOUND', () => pm.expect(pm.response.json().error.code).to.eql('NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/does-not-exist",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "does-not-exist"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6. Real-Time Stream (manual)",
+      "description": "Long-lived Server-Sent Events connection. Send it manually, then perform check-ins / check-outs from another tab to watch events arrive. Exclude this folder from Collection Runner executions.",
+      "item": [
+        {
+          "name": "Availability stream (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "text/event-stream" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/availability/stream",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "availability", "stream"]
+            },
+            "description": "Emits one `snapshot` event on connect, then an `availability` event for every spot change:\n\n```\nevent: availability\ndata: {\"spotId\":\"F0-M-011\",\"floor\":0,\"size\":\"MEDIUM\",\"available\":false,\"freeOnFloor\":29,\"freeInLot\":109,\"timestamp\":\"...\"}\n```"
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    { "key": "carPlate", "value": "" },
+    { "key": "motorcyclePlate", "value": "" },
+    { "key": "busPlate", "value": "" },
+    { "key": "duplicatePlate", "value": "" },
+    { "key": "carTicketId", "value": "" },
+    { "key": "motorcycleTicketId", "value": "" },
+    { "key": "busTicketId", "value": "" },
+    { "key": "duplicateTicketId", "value": "" },
+    { "key": "freeMediumBefore", "value": "" }
+  ]
+}
